@@ -52,9 +52,9 @@
 #         pinned below, held to its SHA-256 (sha256sum or shasum), or, until a
 #         release publishes it, the embedded one that Python 3.11+ and OpenSSL
 #         run. A checksum-only legacy tarball is never an automatic fallback.
-#         The installed runtime then independently verifies the proof and
-#         enrolls this managed binary for signed updates. A source fallback is
-#         NOT automatically enrolled.
+#         The verified binary is then placed by a move and its node service
+#         started, whose updater keeps the account current through its image
+#         store (docs/LINUX-UPDATES.md).
 #   cli — the `aterm` command: one executable serves the terminal modes and
 #         dispatches product commands in-process. ONE name lands on PATH, per
 #         [workspace.metadata.atpkg]; compatibility argv0 aliases name the same
@@ -62,8 +62,8 @@
 #         installed app. find_bundle_cli also accepts the previous bundle
 #         layout, whose aterm-cli front door needs its four verb executables.
 #         The symlink tracks app updates and needs no compiler or checkout.
-#         A released Linux binary already installed in the private store is
-#         reused. Otherwise the fallback builds this checkout's ONE executable
+#         On Linux the CLI uses the release binary this run placed in the
+#         private store. Otherwise the fallback builds this checkout's ONE executable
 #         into ~/.local/lib/aterm/bin (override ATERM_STORE_DIR), with the
 #         `aterm` symlink in ~/.local/bin. It needs the pinned `trust`
 #         toolchain: the managed store's targo is preferred, else rustup's
@@ -235,10 +235,11 @@ usage: install.sh [--no-app] [--no-open] [--no-cli] [--no-toolchain] [--no-path]
 Installs aterm.app (macOS) and the `aterm` command; the ALab toolset installs at
 the first launch, or here with --no-app, over SSH and on Linux. Run at this
 Mac's screen from a terminal, it opens the app it installed.
-On Linux the app is the signed `aterm` binary, which updates itself (aterm update status).
+On Linux the app is the signed `aterm` binary; its node service keeps it current (aterm update status).
 
   --no-app          leave the app alone (Linux: the signed `aterm` binary)
-  --no-open         install the app but do not open it
+  --no-open         skip opening the installed app. A headless install can still
+                    request fleet enrollment. Preview that step with --dry-run.
   --no-cli          leave the `aterm` command alone
   --no-toolchain    skip the ALab toolset, and keep it skipped: writes
                     [packages] auto_install = false into aterm.toml
@@ -248,12 +249,13 @@ On Linux the app is the signed `aterm` binary, which updates itself (aterm updat
                     own to each existing shell rc and to your login shell's,
                     which it makes when absent; delete it and it stays deleted;
                     `aterm pkg repair` puts it back)
-  --version X.Y.Z   install that release instead of the latest
+  --version X.Y.Z   select the app release to download. This script still runs setup.
   --dry-run         print the plan and change nothing
   --uninstall       remove what install.sh installed (runs the installed
                     aterm's own sweep: aterm pkg self-uninstall)
 
 env:
+  HOME                 account home for installs, uninstalls and dry runs
   ATERM_INSTALL_DIR    where aterm.app goes (default /Applications, else ~/Applications)
   ATERM_BIN_DIR        where the `aterm` command goes (default ~/.local/bin)
   ATERM_STORE_DIR      where the `aterm` binary goes when there is no app (Linux release
@@ -1419,16 +1421,35 @@ open_installed_app() { # <app> <toolset_coming>
 	fi
 }
 
+# An app or CLI satisfies a placement run. A toolset/PATH-only run succeeds
+# when the seed ran or the managed PATH block is in place.
+install_satisfied() { # <app-or-cli> <toolset> <path>
+	[[ "$1" -eq 1 || ( "$DO_APP" -eq 0 && "$DO_CLI" -eq 0 && ( "$2" -eq 1 || "$3" -eq 1 ) ) ]]
+}
+
 # Whether a run with no aterm window joins the ALab vault here (C6):
 # only when this run did not open aterm.app (<opened> == 0), never as root
 # (<euid> == 0, which would leave root-owned files in the account's home),
 # and only when <home> has neither a vault configured (source.toml) nor
 # secrets sync turned off (subscriber-off). Pure over those three inputs
-# and <home>'s files for install_sh's test suite.
+# and <home>'s files. On a headless skip, print the reason for the plan and
+# the install. An opened app already reports that it is starting setup.
 secrets_join_runs_here() { # <opened> <euid> <home>
-	[[ "$1" -eq 0 && "$2" != 0 && -n "$3" ]] &&
-		[[ ! -e "$3/.config/aterm/secrets/source.toml" && ! -L "$3/.config/aterm/secrets/source.toml" ]] &&
-		[[ ! -e "$3/.config/aterm/secrets/subscriber-off" && ! -L "$3/.config/aterm/secrets/subscriber-off" ]]
+	local config="$3/.config/aterm/secrets"
+	if [[ "$1" -ne 0 ]]; then
+		return 1
+	elif [[ "$2" == 0 ]]; then
+		echo "the installer is running as root"
+	elif [[ -z "$3" ]]; then
+		echo "the account has no home directory set"
+	elif [[ -e "$config/subscriber-off" || -L "$config/subscriber-off" ]]; then
+		echo "secrets sync is turned off (subscriber-off)"
+	elif [[ -e "$config/source.toml" || -L "$config/source.toml" ]]; then
+		echo "source.toml is already present for this account's vault"
+	else
+		return 0
+	fi
+	return 1
 }
 
 # The container election (elect_container) and the toolset's deferral over it
@@ -1753,17 +1774,21 @@ foreign_home_note() {
 	echo "install.sh: NOTE: not yours, so aterm cannot change what is in $it: $list (an install under sudo makes such folders root's) — give $it back with: sudo chown -R $(shell_word "$(id -un 2>/dev/null || id -u)")$args" >&2
 }
 
-# <word> spelled so bash, zsh and fish (the shells aterm wires) all read it back
-# as one word: bare when it is plain, else in single quotes, which fish reads as
-# the others do unless the word holds a quote, a backslash or a control
-# character; such a word gets printf %q's spelling, which bash and zsh read.
+# Bash, zsh and fish read a printable word alike when single quotes and
+# backslashes are escaped outside the quoted parts. Keep controls off the
+# terminal using bash's %q spelling.
 shell_word() { # <word>
 	case "$1" in
+	*[[:cntrl:]]*) printf '%q' "$1" ;;
 	*[!A-Za-z0-9_@%+=:,./-]* | "")
-		case "$1" in
-		*[\'\\]* | *[[:cntrl:]]*) printf '%q' "$1" ;;
-		*) printf "'%s'" "$1" ;;
-		esac
+		local rest="$1" part
+		while [[ "$rest" == *[\'\\]* ]]; do
+			part=${rest%%[\'\\]*}
+			rest=${rest#"$part"}
+			printf "'%s'%s" "$part" "\\${rest:0:1}"
+			rest=${rest:1}
+		done
+		printf "'%s'" "$rest"
 		;;
 	*) printf '%s' "$1" ;;
 	esac
@@ -3197,18 +3222,23 @@ def access_acl(path):
 
 
 # statfs f_type of every network, FUSE, VM-share, and shared-disk/cluster
-# filesystem, where another node, host, or daemon may write: NFS, SMB 1/2/3,
-# Ceph, AFS (two), 9P, Lustre, GPFS, FUSE, vboxsf, prl_fs, vmhgfs, OCFS2,
-# GFS2, Coda, OrangeFS, BeeGFS.
+# filesystem, where another node, host, or daemon may write: NFS, SMB 1/2/3
+# (cifs.ko's two types), Ceph, AFS (two), 9P, Lustre, GPFS, FUSE, smbfs (the
+# client Linux removed in 2.6.39), vboxsf, prl_fs, vmhgfs, OCFS2, GFS2, Coda,
+# OrangeFS, BeeGFS, PanFS, StorNext, IBRIX, ACFS, VxFS (a cluster's or a local
+# disk's: the type does not say which) and User-Mode Linux's hostfs.
 REMOTE_FILESYSTEMS = frozenset((0x6969, 0xFF534D42, 0xFE534D42, 0x00C36400, 0x6B414653,
                                 0x5346414F, 0x01021997, 0x0BD00BD0, 0x47504653, 0x65735546,
                                 0x517B, 0x786F4256, 0x7C7C6673, 0xBACBACBC, 0x7461636F,
-                                0x01161970, 0x73757245, 0x20030528, 0x19830326))
+                                0x01161970, 0x73757245, 0x20030528, 0x19830326, 0xAAD7AAEA,
+                                0xBEEFDEAD, 0x013111A8, 0x61636673, 0xA501FCF5, 0x00C0FFEE))
 
 
 def remote_filesystem_type(magic):
-    """Whether a filesystem of type `magic` is a network or FUSE one.
-    crates/aterm-uds/src/shared_write.rs `remote_filesystem` is the rule."""
+    """Whether a filesystem of type `magic` is one whose writers this kernel
+    does not judge alone (a network, cluster, virtual machine share or FUSE
+    one). crates/aterm-uds/src/shared_write.rs `remote_filesystem` is the
+    rule."""
     return magic in REMOTE_FILESYSTEMS
 
 
@@ -3231,8 +3261,8 @@ def filesystem_type(path):
 
 
 def remote_filesystem(path):
-    """Whether `path` is on a network or FUSE filesystem, or one whose type
-    cannot be read."""
+    """Whether `path` is on a filesystem remote_filesystem_type names, or one
+    whose type cannot be read."""
     magic = filesystem_type(path)
     return magic is None or remote_filesystem_type(magic)
 
@@ -4020,10 +4050,10 @@ root_places_shared() { # <folder>...
 # volume also as its firmlinks and synthetic links spell it at /, without
 # /System/Volumes/Data (macOS's automounted /home is
 # /System/Volumes/Data/home); on Linux each foreign_mount_points lists (one not
-# on the device / is on, whose type is no disk's, memory's or the kernel's
-# own: a network or FUSE one) and each folder an automounter watches
-# (linux_automounts). Status 1 when the mount table cannot be read (a test
-# replaces it).
+# on the device / is on, whose type is no local disk's, memory's or the
+# kernel's own: a network, cluster, virtual machine share or FUSE one) and each
+# folder an automounter watches (linux_automounts). Status 1 when the mount
+# table cannot be read (a test replaces it).
 remote_home_mounts() {
 	local list m
 	list="$(foreign_mount_points)" || return 1
@@ -4433,8 +4463,9 @@ dev_fd_alike() { # <a> <b>
 # among those before it, or /, but for a tree way_end starts in) on a
 # filesystem whose owners and modes do not say who may change what it holds,
 # but for the one / is on, which root already runs this script from (a
-# container's FUSE or virtio-fs root): on Linux one statfs reads as network
-# or FUSE (remote_filesystem_type), where a server, or the daemon of whichever
+# container's FUSE or virtio-fs root): on Linux one statfs reads as network,
+# cluster, virtual machine share or FUSE (remote_filesystem_type), where a
+# server, another node, the virtual machine's host, or the daemon of whichever
 # account mounted it, decides that and shows what owners it likes; on macOS
 # the root of a volume (a device not its folder's) that is not from a disk
 # only a local mount no account made names (macos_disk_local). Only what is on the way is looked at, and no mount's
@@ -4604,8 +4635,8 @@ look_failing() { # <look> <path>...
 # foreign_mount_points lists is, its folder at or below <dir> (on macOS by
 # identity at each level up, in_folder; on Linux by text, text_in_folder), a
 # walk of what <dir> holds going into it (an automount there mounts once the
-# walk enters <dir>): on Linux one statfs reads as network or FUSE, on macOS
-# the root of a volume (a device not its folder's). A mount at <dir> itself is the end of the walk that
+# walk enters <dir>): on Linux one statfs reads as remote_filesystem_type
+# names, on macOS the root of a volume (a device not its folder's). A mount at <dir> itself is the end of the walk that
 # judged it (foreign_on_way's), and a mount elsewhere is never looked at, but
 # on macOS for its folder. <dir> when the mount table cannot be read; nothing
 # when there is none.
@@ -4708,10 +4739,11 @@ mount_table() {
 }
 
 # The folders (or files) Linux has a filesystem mounted at that could be a
-# network or FUSE one, one per line, from the kernel's table (<mountinfo>, by
-# default this process's): every mount but those of the device / is on, and
-# those of a type that is a disk's, memory's or the kernel's own. A newline in
-# a name stays \012, which names nothing. Status 1 for a table with no line.
+# network, cluster, virtual machine share or FUSE one, one per line, from the
+# kernel's table (<mountinfo>, by default this process's): every mount but
+# those of the device / is on, and those of a type that is a local disk's,
+# memory's or the kernel's own. A newline in a name stays \012, which names
+# nothing. Status 1 for a table with no line.
 linux_mounts() { # [<mountinfo>]
 	awk 'BEGIN {
 		n = split("autofs binfmt_misc bpf btrfs cgroup cgroup2 configfs debugfs devpts devtmpfs efivarfs erofs exfat ext2 ext3 ext4 f2fs fusectl hfs hfsplus hugetlbfs iso9660 jfs mqueue msdos nilfs2 nsfs ntfs ntfs3 overlay proc pstore ramfs reiserfs rpc_pipefs securityfs selinuxfs squashfs sysfs tmpfs tracefs udf vfat xfs zfs", w, " ")
@@ -4751,15 +4783,18 @@ linux_automounts() { # [<mountinfo>]
 }
 
 # Whether statfs type <hex> (stat -f -c %t's) is a network, FUSE, VM-share,
-# or shared-disk/cluster filesystem's: NFS, SMB 1/2/3, Ceph, AFS (two), 9P,
-# Lustre, GPFS, FUSE, vboxsf, prl_fs, vmhgfs, OCFS2, GFS2, Coda, OrangeFS and
-# BeeGFS, the types crates/aterm-uds/src/shared_write.rs REMOTE_FILESYSTEMS
-# lists (on one of them the updater and the Linux verifier take a folder its
-# group can write for one any account in that group may change); one stat
-# could not read counts as such.
+# or shared-disk/cluster filesystem's: NFS, SMB 1/2/3 (cifs.ko's two types),
+# Ceph, AFS (two), 9P, Lustre, GPFS, FUSE, smbfs (the client Linux removed in
+# 2.6.39), vboxsf, prl_fs, vmhgfs, OCFS2, GFS2, Coda, OrangeFS and BeeGFS, then
+# PanFS, StorNext, IBRIX, ACFS, VxFS and User-Mode Linux's hostfs, the types
+# crates/aterm-uds/src/shared_write.rs REMOTE_FILESYSTEMS lists (on one of
+# them the updater and the Linux verifier take a folder its group can write
+# for one any account in that group may change); one stat could not read
+# counts as such.
 remote_filesystem_type() { # <hex>
 	case "$1" in
 	6969 | ff534d42 | fe534d42 | c36400 | 6b414653 | 5346414f | 1021997 | bd00bd0 | 47504653 | 65735546 | 517b | 786f4256 | 7c7c6673 | bacbacbc | 7461636f | 1161970 | 73757245 | 20030528 | 19830326) return 0 ;;
+	aad7aaea | beefdead | 13111a8 | 61636673 | a501fcf5 | c0ffee) return 0 ;;
 	"" | *[!0-9a-f]*) return 0 ;;
 	esac
 	return 1
@@ -5035,7 +5070,7 @@ root_entry() { # <path>
 		[[ "${mode:0:1}" != - || "${mode:5:1}" != w || "$gid" == 0 ]]
 }
 
-# first_line_bounded <exe> [args…] -> the first line a run that finished printed,
+# first_line_bounded <exe> [args…] -> the first stdout line from a successful run,
 # or nothing: what a binary says it is (`--version`), asked of one this installer
 # placed or one it did not. It runs through bounded (ask_bounded): on /dev/null
 # (under `curl … | bash` the inherited stdin is the rest of this script, which a
@@ -5046,25 +5081,24 @@ root_entry() { # <path>
 # with the run's traps reset, so it sets them again (end_on_ctrl_c): a Ctrl-C
 # then removes its file there, which the run's own shell never named.
 first_line_bounded() {
-	first_line_or_timeout "" "$@"
+	first_line_with_status "$@" || true
 }
 
-# A probe needs an empty answer on timeout. A join can instead name the local
-# status command. Neither trusts a partial line from a command that timed out.
-first_line_or_timeout() { # <line on timeout> <exe> [args…]
-	local on_timeout="$1" out s=0
-	shift
-	may_run "$1" || return 0
+# A probe only uses the line. Enrollment also needs the outcome to report a
+# failed command or timeout without repeating its potentially incomplete output.
+first_line_with_status() { # <exe> [args…]
+	local out s=0
+	may_run "$1" || return 1
 	end_on_ctrl_c
 	local BOUNDED_TEMPS=(${BOUNDED_TEMPS[@]+"${BOUNDED_TEMPS[@]}"})
-	probe_temp out aterm-probe || return 0
-	BOUNDED_OUT="$out" BOUNDED_ERR=/dev/null ask_bounded "$@" || s=$?
-	if [[ "$s" -eq 124 ]]; then
-		[[ -z "$on_timeout" ]] || printf '%s\n' "$on_timeout"
+	probe_temp out aterm-probe || return 1
+	if BOUNDED_OUT="$out" BOUNDED_ERR=/dev/null ask_bounded "$@"; then
+		head -n 1 "$out" || s=$?
 	else
-		head -n 1 "$out"
+		s=$?
 	fi
-	rm -f "$out"
+	rm -f "$out" || return 1
+	return "$s"
 }
 
 # `bounded "$VERIFY_WAIT_SECS" <exe> [args…]`, for asking <exe> what it is or
@@ -5493,17 +5527,20 @@ setup_aterm() { # <verb> <bin-dir> <store-dir> <app-dir>...
 # Whether `<exe> pkg help <verb>`, asked as setup_aterm asks it (ask_bounded),
 # ends 0 and names <word>: a run cut off answered nothing.
 help_names() { # <exe> <verb> <word>
-	help_mentions "$1" "$3" pkg help "$2"
+	help_matches "$1" -Fq "$3" pkg help "$2" || return 1
 }
 
-help_mentions() { # <exe> <word> <help-args…>
-	local exe="$1" word="$2" out s=0
-	shift 2
+# 0 when completed help matches the pattern, 1 when it does not, and a higher
+# status when the help command or the check of its output could not complete.
+help_matches() { # <exe> <grep flags> <pattern> <help-args…>
+	local exe="$1" mode="$2" pattern="$3" out s=0
+	shift 3
 	local BOUNDED_TEMPS=(${BOUNDED_TEMPS[@]+"${BOUNDED_TEMPS[@]}"})
-	probe_temp out aterm-probe || return 1
-	BOUNDED_OUT="$out" BOUNDED_ERR=/dev/null ask_bounded "$exe" "$@" || s=$?
-	if [[ "$s" -ne 0 ]] || ! grep -qF -- "$word" "$out"; then
-		s=1
+	probe_temp out aterm-probe || return 2
+	if BOUNDED_OUT="$out" BOUNDED_ERR=/dev/null ask_bounded "$exe" "$@"; then
+		grep "$mode" -- "$pattern" "$out" || s=$?
+	else
+		s=2
 	fi
 	rm -f "$out"
 	return "$s"
@@ -5515,7 +5552,7 @@ help_mentions() { # <exe> <word> <help-args…>
 # own link, bundle or store binary, proved to answer --version as aterm and
 # `secrets --help` as aterm secrets (bounded, on /dev/null, under may_run).
 secrets_aterm() { # [--automatic] <bin-dir> <store-dir> <app-dir>...
-	local automatic=0 unsupported=0
+	local automatic=0 version_ok=0 missing=0 unreadable=0 verbs status_cli=""
 	if [[ "$1" == --automatic ]]; then
 		automatic=1
 		shift
@@ -5529,43 +5566,89 @@ secrets_aterm() { # [--automatic] <bin-dir> <store-dir> <app-dir>...
 	done
 	cands+=("$store/aterm")
 	for c in "${cands[@]}"; do
-		[[ -x "$c" ]] || continue
+		[[ -f "$c" && -x "$c" ]] || continue
 		for a in ${asked[@]+"${asked[@]}"}; do
 			if [[ "$c" -ef "$a" ]]; then continue 2; fi
 		done
 		asked+=("$c")
 		first_line_bounded "$c" --version | grep -q '^aterm ' || continue
+		version_ok=1
 		first_line_bounded "$c" secrets --help | grep -q '^aterm secrets:' || continue
-		if [[ "$automatic" -eq 1 ]] && ! help_mentions "$c" '  auto-join ' members --help; then
-			unsupported=1
-			continue
+		if [[ "$automatic" -eq 0 ]]; then
+			echo "$c"
+			return 0
 		fi
-		echo "$c"
-		return 0
+		if verbs="$(help_matches "$c" -Eo '^  (auto-join|status) ' members --help | LC_ALL=C sort -u)"; then
+			case "$verbs" in
+			*'  auto-join '*)
+				echo "$c"
+				return 0
+				;;
+			*'  status '*) [[ -n "$status_cli" ]] || status_cli="$c" ;;
+			esac
+			missing=1
+		else
+			case $? in
+			1) missing=1 ;;
+			*) unreadable=1 ;;
+			esac
+		fi
 	done
-	if [[ "$unsupported" -eq 1 ]]; then
-		echo "install.sh: automatic enrollment needs an aterm with 'members auto-join'." >&2
+	if [[ "$unreadable" -eq 1 ]]; then
+		echo "install.sh: skipped automatic enrollment because it could not verify 'members auto-join' with 'aterm members --help'." >&2
+	elif [[ "$missing" -eq 1 ]]; then
+		echo "install.sh: skipped automatic enrollment because the checked help did not list 'members auto-join'." >&2
+	elif [[ "$version_ok" -eq 1 ]]; then
+		echo "install.sh: skipped vault enrollment because no checked copy of aterm returned the expected 'secrets --help' header." >&2
+	elif [[ -n "${asked[0]:-}" ]]; then
+		echo "install.sh: skipped vault enrollment because no checked executable identified itself as aterm with '--version'." >&2
+	else
+		echo "install.sh: skipped vault enrollment because no executable was found in the checked install locations." >&2
+	fi
+	if [[ -n "$status_cli" ]]; then
+		printf 'To check fleet membership, run\n  %s members status\n' "$(enrollment_status_executable "$status_cli")" >&2
 	fi
 	return 0
+}
+
+# An executable prefix for the status command a person pastes into bash, zsh or fish.
+# Only bash and zsh read $'…'. Keep that spelling inside bash and pass the status
+# arguments through unchanged. The C locale makes the inner script printable ASCII.
+enrollment_status_executable() { # <checked executable>
+	local exe="$1" word
+	[[ "$exe" == /* ]] || exe="$PWD/$exe"
+	word="$(shell_word "$exe")"
+	if [[ "$word" == \$\'* ]]; then
+		local LC_ALL=C interpreter=/bin/bash
+		[[ -x "$interpreter" ]] || interpreter=bash
+		printf -v word '%q' "$exe"
+		printf '%s -c %q aterm' "$interpreter" "exec $word \"\$@\""
+	else
+		printf '%s' "$word"
+	fi
 }
 
 # Lanes with no window (--no-open, SSH, piped stdout, --no-app, Linux, or an
 # `open` that failed) run `aterm members auto-join`: it proves this Mac
 # to the ALab members on this network first, and a member on the home ALab LAN
-# lets it in at once (docs/DESIGN-automatic-lan-admission-2026-11-02.md).
+# lets it in at once (astream's docs/DESIGN-astream.md, Joining).
 # Where none did, it asks every member and returns, leaving a request a person
 # allows on any member, then types the phrase that member shows into
-# `aterm members join` here (docs/DESIGN-fluid-swarm-2026-10-28.md §3.3.3). It
+# `aterm members join` here (astream's docs/DESIGN-astream.md, Joining). It
 # also joins the ALab vault without waiting and starts this Mac's vault
 # subscriber, which proves and asks again while the Mac waits (about half a
 # minute after the first ask, then after 1, 2, 4 and 8 minutes, then every
 # 15), so a member away when this ran shows the request too. An explicit
 # ATERM_INSTALL_VAULT_URL runs `aterm secrets join --no-wait` instead
-# (docs/DESIGN-alab-swarm-2026-10-27.md §5.3, C6). A timeout names the status
-# command for that join. A join that returns quietly adds no installer output.
+# of automatic membership. A failed or timed-out attempt names the status
+# command for the selected copy. Only a successful join can supply a line of its own.
 join_secrets_headless() {
+	local hold
+	if ! hold="$(secrets_join_runs_here "${APP_OPENED:-0}" "$(installer_uid)" "${HOME:-}")"; then
+		[[ -z "$hold" ]] || printf 'install.sh: skipped headless enrollment because %s.\n' "$hold" >&2
+		return 0
+	fi
 	local aterm said dirs=(/Applications "$HOME/Applications")
-	secrets_join_runs_here "${APP_OPENED:-0}" "$(installer_uid)" "${HOME:-}" || return 0
 	[[ -n "${ATERM_INSTALL_DIR:-}" ]] && dirs=("$ATERM_INSTALL_DIR")
 	[[ -n "${DEST:-}" ]] && dirs=("$DEST" "${dirs[@]}")
 	local search=("$BIN_DIR" "$STORE_DIR" "${dirs[@]}") args=(members auto-join)
@@ -5576,10 +5659,17 @@ join_secrets_headless() {
 	fi
 	aterm="$(secrets_aterm "${search[@]}")"
 	[[ -n "$aterm" ]] || return 0
-	local timed_out="The installer stopped waiting for enrollment. Check with 'aterm ${args[0]} status'."
-	said="$(first_line_or_timeout "$timed_out" "$aterm" "${args[@]}")"
-	if [[ -n "$said" ]]; then
-		printf 'install.sh: %s: %s\n' "${args[0]}" "$said"
+	[[ "$aterm" == /* ]] || aterm="$PWD/$aterm"
+	local reason
+	if said="$(first_line_with_status "$aterm" "${args[@]}")"; then
+		[[ -z "$said" ]] || printf 'install.sh: %s: %s\n' "${args[0]}" "$said"
+	else
+		case $? in
+		124) reason="The installer stopped waiting for enrollment." ;;
+		*) reason="The installer could not confirm enrollment." ;;
+		esac
+		printf 'install.sh: %s: %s To check progress, run\n  %s %s status\n' \
+			"${args[0]}" "$reason" "$(enrollment_status_executable "$aterm")" "${args[0]}"
 	fi
 }
 
@@ -5990,6 +6080,28 @@ record_placed_command() { # <just-placed executable>
 	fi
 }
 
+# Start the node service the placed command installs (`aterm node on`): on
+# Linux its updater is the only one, so a copy whose node is off stays at the
+# release placed here. Failure keeps the placed runtime and is reported without
+# blocking the installer's other work. Run once, as record_placed_command is.
+# The service is a systemd user unit, which stops with the account's last
+# session unless systemd lets the account linger: this asks loginctl for that,
+# never a person (--no-ask-password), and says in one line what a refusal means.
+start_node_service() { # <just-placed executable>
+	local node_status=0 linger_status=0 user
+	bounded "$VERIFY_WAIT_SECS" "$1" node on </dev/null || node_status=$?
+	if [[ "$node_status" -ne 0 ]]; then
+		echo "install.sh: the node service did not start for $1 (exit $node_status); the placed runtime is kept, and \`aterm node on\` starts it" >&2
+	fi
+	command -v loginctl >/dev/null 2>&1 || return 0
+	user="$(id -un)"
+	[[ ! -e "/var/lib/systemd/linger/$user" ]] || return 0
+	BOUNDED_OUT=/dev/null BOUNDED_ERR=/dev/null bounded "$VERIFY_WAIT_SECS" loginctl --no-ask-password enable-linger "$user" || linger_status=$?
+	if [[ "$linger_status" -ne 0 ]]; then
+		echo "install.sh: the node service stops when $user's last session ends until linger is enabled (exit $linger_status): sudo loginctl enable-linger $user" >&2
+	fi
+}
+
 install_cli() {
 	local target="" o
 	[[ "$LINUX_APP_INSTALLED" -eq 1 ]] || target="$(find_bundle_cli)"
@@ -6088,12 +6200,6 @@ setup_completions_and_man() {
 # into different layouts, and --uninstall's ownership checks match either.
 # Callers pre-flight STORE_DIR and BIN_DIR before any build or download work.
 place_store_binary() {
-	# An unsigned source fallback cannot replace enrolled bytes and leave the
-	# durable signed identity pointing at a different executable.
-	if [[ "$(uname -s)" == Linux && ( -e "$STORE_DIR/.aterm-update/state.toml" || -L "$STORE_DIR/.aterm-update/state.toml" ) ]]; then
-		echo "install.sh: source fallback cannot overwrite an enrolled Linux install; choose a separate ATERM_STORE_DIR for development" >&2
-		return 1
-	fi
 	# A running executable must never be truncated in place. Publish a complete
 	# same-filesystem sibling atomically; the old inode stays valid for users
 	# whose terminal is already running.
@@ -6108,12 +6214,27 @@ place_store_binary() {
 		echo "install.sh: could not create a file in $STORE_DIR to stage the aterm binary — nothing was installed there" >&2
 		return 1
 	}
-	if ! install -m 755 "$1" "$staged" || ! mv -f "$staged" "$STORE_DIR/aterm"; then
+	if ! install -m 755 "$1" "$staged" || ! retire_copy_update_state || ! mv -f "$staged" "$STORE_DIR/aterm"; then
 		rm -f "$staged"
 		return 1
 	fi
 	record_placed_command "$STORE_DIR/aterm"
 	expose_store_binary
+}
+
+# Remove the state an earlier Linux build's own updater kept beside the store's
+# executable (.aterm-update: its trial, kept copies and floors) before that
+# executable is replaced. It describes the bytes being replaced: its trial would
+# count the new executable's starts and roll them back to the copy it kept, and
+# the verifier would refuse the next install for an identity the new bytes do
+# not match. Nothing writes it since the node service's updater took over.
+retire_copy_update_state() {
+	local state="$STORE_DIR/.aterm-update"
+	[[ -e "$state" || -L "$state" ]] || return 0
+	rm -rf -- "$state" || {
+		echo "install.sh: could not remove $state, the earlier updater's state for the aterm it replaces; nothing was installed there" >&2
+		return 1
+	}
 }
 
 # The build number crates/aterm/build.rs stamps on the source build of <root>
@@ -6577,13 +6698,13 @@ cli_path_hint() {
 
 # What the installed aterm's PATH step (wire_shell_path) does, as the plan
 # says it before anything runs: its block carries the toolset hook and
-# $BIN_DIR. With no toolset coming (DO_TOOLCHAIN 0, --no-toolchain) the hook is
+# $BIN_DIR. When the toolset step is excluded or has no driver, the hook is
 # there only when an earlier install left one, and with $BIN_DIR already on the
 # PATH that step inherits, atpkg edits nothing unless it is ("PATH: no edit —
 # … is on PATH and no ALab toolset is installed"), so the plan promises no
 # block then (round 12: it promised one, and the run made none).
-path_step_plan() {
-	if [[ "$DO_TOOLCHAIN" -eq 1 && -z "$(toolset_withheld)" ]]; then
+path_step_plan() { # [<toolset step can run>]
+	if [[ "${1:-$DO_TOOLCHAIN}" -eq 1 && -z "$(toolset_withheld)" ]]; then
 		echo "appends at most ONE marker-fenced block to your shell profile — the toolset hook + $BIN_DIR"
 		return 0
 	fi
@@ -6703,6 +6824,10 @@ uninstall_everything() {
 		exec "$aterm" pkg self-uninstall ${args[@]+"${args[@]}"} </dev/null
 	fi
 	echo "install.sh: --uninstall runs the installed aterm's own sweep (aterm pkg self-uninstall), and no runnable aterm that has it is here — nothing was removed. What install.sh places, where it is, to remove by hand:" >&2
+	# The node service's unit goes first: systemd restarts the program it names
+	# for good (Restart=always, no start limit), the aterm removed below included.
+	local unit="$HOME/.config/systemd/user/systems.alab.aterm-node.service"
+	[[ -f "$unit" ]] && echo "  $unit (first: systemctl --user disable --now systems.alab.aterm-node.service)" >&2
 	local paths=("${dirs[@]/%//aterm.app}" "$bin/aterm" "$bin/atpkg")
 	[[ "$bin" == "$HOME/.local/bin" ]] || paths+=("$HOME/.local/bin/aterm" "$HOME/.local/bin/atpkg")
 	for p in "${paths[@]}" "$store" "${ATERM_MAN_DIR:-$HOME/.local/share/man}/man1/aterm.1"; do
@@ -6781,22 +6906,29 @@ print_install_plan() {
 		echo "  install:  aterm.app -> $DEST/aterm.app (staged swap; an existing copy is replaced)"
 	fi
 
-	# Under root, where root may run no app's aterm (root_bundle_unsealed, judged
-	# as install_cli will judge it once the app half has run), the CLI is the
-	# source build, or nothing; with nothing placed, the toolset and PATH halves
-	# drive what is already installed, as install_toolchain and wire_shell_path
-	# will.
-	local into="" unsealed="" cli_none=0 driver withheld
-	[[ "$DO_APP" -eq 0 || -n "$APP_SKIP" || -n "$APP_ALREADY" || "$LINUX_RELEASE" -eq 1 ]] || into="$DEST"
+	# With no new CLI, the toolset and PATH steps each look for an installed
+	# driver, as install_toolchain and wire_shell_path do.
+	local into="" unsealed="" existing_only=0 driver withheld toolset_step="$DO_TOOLCHAIN"
+	if [[ "$DO_APP" -eq 1 && -z "$APP_SKIP" && -z "$APP_ALREADY" ]]; then
+		[[ "$LINUX_RELEASE" -eq 1 ]] || into="$DEST"
+	elif [[ "$DO_CLI" -eq 0 || -n "$CLI_SKIP" ]]; then
+		existing_only=1
+	fi
 	if [[ "$DO_CLI" -eq 0 ]]; then
 		echo "install.sh: cli: excluded (--no-cli)"
 	elif [[ -n "$CLI_SKIP" ]]; then
 		echo "install.sh: cli: would be SKIPPED: $CLI_SKIP"
 	elif unsealed="$(root_bundle_unsealed "$into")" && [[ -n "$unsealed" && -n "$CLI_CARGO_SKIP" ]]; then
-		cli_none=1
+		existing_only=1
 		echo "install.sh: cli: would be SKIPPED: $(root_bundle_refusal "$unsealed" 1), and $CLI_CARGO_SKIP"
 	else
-		bin_aterm_plan "$BIN_DIR/aterm" "$STORE_DIR"
+		if [[ -n "$CLI_CARGO_SKIP" && ( "$DO_APP" -eq 0 || -n "$APP_SKIP" ) && "$(uname -s)" != Darwin ]]; then
+			# install_cli can link an existing app bundle only on macOS.
+			existing_only=1
+			echo "install.sh: cli: would be SKIPPED: this run would install no released aterm (see the app line)"
+		else
+			bin_aterm_plan "$BIN_DIR/aterm" "$STORE_DIR"
+		fi
 		[[ -z "$unsealed" ]] || echo "  bundle:   not linked: $(root_bundle_refusal "$unsealed"); the CLI is the source build below"
 		# The skip first: every refusal found after a cargo was (no rustup
 		# behind it, the pinned toolchain absent, a cargo that ignores the
@@ -6837,11 +6969,12 @@ print_install_plan() {
 		# Root, for someone not at this Mac's console: never seeded as root
 		# (toolset_deferral).
 		echo "install.sh: toolset: $ROOT_TOOLSET_LINE"
+	elif [[ "$existing_only" -eq 1 && "${TOOLCHAIN_DEFERRED:-0}" -ne 1 && "${CONTAINER_KIND:-}" != zip ]] &&
+		driver="$(toolset_driver)" && [[ "$driver" != "run "* ]]; then
+		toolset_step=0
+		echo "install.sh: toolset: would be SKIPPED: ${driver#skip }"
 	elif withheld="$(toolset_withheld)" && [[ -n "$withheld" ]]; then
 		echo "install.sh: toolset: none installs — $withheld"
-	elif [[ "$cli_none" -eq 1 && "${TOOLCHAIN_DEFERRED:-0}" -ne 1 && "${CONTAINER_KIND:-}" != zip ]] &&
-		driver="$(toolset_driver)" && [[ "$driver" != "run "* ]]; then
-		echo "install.sh: toolset: would be SKIPPED: ${driver#skip }"
 	elif [[ "${TOOLSET_NO_WINDOW:-0}" -eq 1 ]]; then
 		# A lean install nobody at this Mac's console will open: no window
 		# follows, so the toolset installs here (toolset_deferral).
@@ -6863,12 +6996,31 @@ print_install_plan() {
 		echo "install.sh: toolset: aterm pkg seed + pkg update — ${TOOLSET_SIZE:-size shown before download}${TOOLSET_SIZE:+ under your home directory}"
 	fi
 
+	local path_step="$DO_PATH"
 	if [[ "$DO_PATH" -eq 0 ]]; then
 		echo "install.sh: PATH: excluded (--no-path / ATERM_NO_PATH=1)"
-	elif [[ "$cli_none" -eq 1 && -z "$(setup_aterm shell-setup "$BIN_DIR" "$STORE_DIR" ${DEST:+"$DEST"})" ]]; then
+	elif [[ "$existing_only" -eq 1 && -z "$(setup_aterm shell-setup "$BIN_DIR" "$STORE_DIR" ${DEST:+"$DEST"})" ]]; then
+		path_step=0
 		echo "install.sh: PATH: would be SKIPPED: no installed aterm can wire your shell profile — run \`aterm pkg shell-setup --path\` once one is installed"
 	else
-		echo "install.sh: PATH: the installed aterm $(path_step_plan) (\`aterm pkg shell-setup --path --dry-run\` names the file; skip with --no-path or ATERM_NO_PATH=1)"
+		echo "install.sh: PATH: the installed aterm $(path_step_plan "$toolset_step") (\`aterm pkg shell-setup --path --dry-run\` names the file; skip with --no-path or ATERM_NO_PATH=1)"
+	fi
+
+	local hold enrollment placed=1
+	if [[ "$existing_only" -eq 1 && ( "$DO_APP" -eq 0 || -n "$APP_SKIP" ) ]]; then
+		placed=0
+	fi
+	if ! install_satisfied "$placed" "$toolset_step" "$path_step"; then
+		echo "install.sh: headless enrollment: would be skipped because nothing would be installed"
+	elif hold="$(secrets_join_runs_here 0 "$(installer_uid)" "${HOME:-}")"; then
+		if [[ -n "${ATERM_INSTALL_VAULT_URL:-}" ]]; then
+			enrollment='request the vault selected by ATERM_INSTALL_VAULT_URL with `aterm secrets join` and `--no-wait`'
+		else
+			enrollment='apply the saved setup choices with `aterm members auto-join`'
+		fi
+		echo "install.sh: headless enrollment: after a successful install that does not open aterm, a compatible CLI would $enrollment"
+	else
+		echo "install.sh: headless enrollment: would be skipped because $hold"
 	fi
 
 	if [[ "$DO_APP" -eq 0 ]]; then
@@ -6880,7 +7032,7 @@ print_install_plan() {
 	else
 		echo "install.sh: network: github.com's release download host over TLS — no credential and no GitHub API request (the latest-release pointer, then that tag's own asset URLs), following its redirects to the release-asset CDN"
 	fi
-	if [[ "$DO_TOOLCHAIN" -eq 1 ]]; then
+	if [[ "$toolset_step" -eq 1 ]]; then
 		echo "  and: the ALab toolset's signed index, from atpkg's configured source"
 	fi
 	echo "install.sh: dry run complete — nothing was installed, written, or edited"
@@ -6993,6 +7145,10 @@ while [[ $# -gt 0 ]]; do
 		;;
 	esac
 done
+if [[ -z "${HOME:-}" ]]; then
+	echo "install.sh: HOME is required to locate this account's files. Set HOME to the account's home directory." >&2
+	exit 2
+fi
 # home_owner_named lists the account database, so it is asked only when
 # home_account reads its answer: root, over a home neither root's nor sudo's
 # invoker's.
@@ -7631,8 +7787,8 @@ install_linux_app() {
 	[[ "$name" == "$LINUX_ASSET" ]] || { echo "install.sh: Linux asset identity changed" >&2; exit 1; }
 	# The signed build against the state-format floor (admit_state_floor,
 	# for an install into the store and the bin folder), before the binary is
-	# fetched or run: a candidate's own `update install` may predate any check
-	# of the record.
+	# fetched or run: the candidate is placed by this script alone, which no
+	# other check of the record precedes.
 	admit_state_floor "$build" "$TAG" "$STORE_DIR" "${BIN_DIR:-}" || exit 1
 	host_size="$(release_asset_size "$TAG" "$name" 536870912)" || exit 1
 	[[ "$host_size" == "$size" ]] || { echo "install.sh: the download host's size for $name disagrees with the signed Linux size" >&2; exit 1; }
@@ -7656,16 +7812,17 @@ install_linux_app() {
 		exit 1
 		;;
 	esac
-	# The authenticated candidate owns the replacement/enrollment transaction.
-	# It acquires the runtime lock, rechecks all durable policy, records rollback
-	# identity and atomically replaces the target. Shell placement followed by
-	# `enable` would discard the old binary if enrollment failed or raced updates.
-	"$TMP/$name" update install --target "$STORE_DIR/aterm" --proof-dir "$TMP" --candidate "$TMP/$name" </dev/null || {
-		echo "install.sh: install refused by the updater — see: aterm update status" >&2
+	# The authenticated candidate that answered its tag is the store's command:
+	# placed by one move (place_store_binary, as the source lane places its
+	# build), declared as this account's command, then the node service it
+	# installs is started. From here the node's updater keeps the account
+	# current: it fetches each release into the account's image store and selects
+	# it, and replaces no executable, this one included.
+	place_store_binary "$TMP/$name" || {
+		echo "install.sh: could not place $name at $STORE_DIR/aterm; existing install kept" >&2
 		exit 1
 	}
-	record_placed_command "$STORE_DIR/aterm"
-	expose_store_binary
+	start_node_service "$STORE_DIR/aterm"
 	echo "install.sh: installed aterm ${TAG#v} -> $STORE_DIR/aterm"
 	say_store_command ""
 	INSTALLED_ANY=1
@@ -7769,16 +7926,7 @@ finish_install() {
 			"$([[ "$DO_TOOLCHAIN" -eq 1 && "${TOOLCHAIN_DEFERRED:-0}" -eq 1 && -z "$(toolset_withheld)" ]] && echo 1 || echo 0)"
 		APP_TO_OPEN=""
 	fi
-	if [[ "$INSTALLED_ANY" -eq 0 ]]; then
-		# A toolchain/PATH-only invocation (--no-app --no-cli) installs nothing by
-		# INSTALLED_ANY's deliberately narrow definition even when it did exactly
-		# what was asked; a completed seed or a standing managed PATH block is that
-		# run's success, so it must not exit "nothing was installed".
-		if [[ "$DO_APP" -eq 0 && "$DO_CLI" -eq 0 ]] &&
-			[[ "$TOOLCHAIN_RAN" -eq 1 || "$PATH_BLOCK_WROTE" -eq 1 ]]; then
-			join_secrets_headless
-			return 0
-		fi
+	if ! install_satisfied "$INSTALLED_ANY" "$TOOLCHAIN_RAN" "$PATH_BLOCK_WROTE"; then
 		echo "install.sh: nothing was installed" >&2
 		exit 1
 	fi

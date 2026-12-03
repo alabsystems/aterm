@@ -82,8 +82,6 @@ $AtermReleaseHost = "https://github.com"
 # Windows zip, with no credential: a page of $AtermListed releases is one
 # request of its 60 an hour, read to at most $AtermListingMax bytes, and at most
 # $AtermPagesMax pages are read (GitHub lists no release past its first 1000).
-# The updater's walk back pages the same way (aterm-update's
-# windows_channel::WALK_BACK_PAGE and WALK_BACK_PAGES).
 $AtermApiHost = "https://api.github.com"
 $AtermListed = 100
 $AtermPagesMax = 10
