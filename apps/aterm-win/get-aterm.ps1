@@ -57,7 +57,7 @@
 # Until a release publishes the Windows verifier the pin below is empty, and the
 # script refuses before it downloads anything. `targo --unverified ship
 # pin-verifier --windows --from-release vX.Y.Z` writes the pin's three lines
-# together with crates/aterm-bootstrap-verify/pinned-windows.toml, from the
+# together with the bootstrap verifier's Windows pin file, from the
 # verifier digest that release's appcast signs (under the paper master), and the
 # tests hold each to the other; never edit them by hand.
 #

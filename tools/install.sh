@@ -18,7 +18,7 @@
 #
 # The halves:
 #   app — macOS: the released aterm.app, verified with a deliberately weaker
-#         bootstrap tier than the installed updater (docs/RELEASING.md):
+#         bootstrap tier than the installed updater:
 #           1. one HEAD of the channel's latest-release pointer
 #              (…/releases/latest/download/aterm-appcast.toml, redirects
 #              refused) names the head's vMAJOR.MINOR.PATCH tag (channel_head);
@@ -54,7 +54,7 @@
 #         run. A checksum-only legacy tarball is never an automatic fallback.
 #         The verified binary is then placed by a move and its node service
 #         started, whose updater keeps the account current through its image
-#         store (docs/LINUX-UPDATES.md).
+#         store.
 #   cli — the `aterm` command: one executable serves the terminal modes and
 #         dispatches product commands in-process. ONE name lands on PATH, per
 #         [workspace.metadata.atpkg]; compatibility argv0 aliases name the same
@@ -298,11 +298,10 @@ decimal_in_closed_range() {
 	fi
 }
 
-# Classify one published release tag, mirroring the updater's parse_numeric_tag
-# (crates/aterm-update/src/github.rs). Sets TAG_KIND_RESULT to:
+# Classify one published release tag, mirroring the updater's numeric-tag
+# parser. Sets TAG_KIND_RESULT to:
 #   candidate — the current scheme: canonical vMAJOR.MINOR.PATCH, the
-#               workspace [workspace.package] version as written
-#               (VERSIONING.md). Only these are ever installed.
+#               product's three-field release version. Only these are ever installed.
 #   legacy    — two components, vMAJOR.MINOR: a retired pre-cut-over archive
 #               tag, which is never installed (canonical_authority_tag refuses
 #               it by kind), or a macOS product version such as 14.0, which the
@@ -415,9 +414,8 @@ validate_manifest_identity() {
 # --- the one transport: github.com's release download host --------------------
 #
 # Every byte comes from `https://github.com/<owner>/<repo>/releases/…` with no
-# credential — the unmetered host the in-app updater reads (crates/aterm-update
-# github.rs, crates/aterm-update-core pointer.rs). Nothing here calls the GitHub
-# API: no catalog walk, no asset metadata, no shared 60-requests/hour budget.
+# credential — the unmetered host the in-app updater reads. Nothing here calls
+# the GitHub API: no catalog walk, no asset metadata, no shared 60-requests/hour budget.
 #
 #   the head   one HEAD of …/releases/latest/download/aterm-appcast.toml with
 #              redirects refused. GitHub answers 302 to the tag-specific URL of
@@ -492,7 +490,7 @@ release_asset_url() { # <tag> <name>
 # directly, never in $(…), so the two globals reach the caller.
 #
 # Every redirect code the updater reads a pointer from is read here, and alike
-# (crates/aterm-update-core pointer.rs classify: 301, 302, 303, 307, 308).
+# (301, 302, 303, 307, 308).
 # github.com answers 302 today; a 301 or a 307 from the same host names the
 # same release, so the code alone must never strand a fresh install on a
 # channel every installed copy still follows. The Location decides.
@@ -743,7 +741,7 @@ OFFICIAL_REPO_SLUG="alabsystems/aterm"
 OFFICIAL_TEAM_ID="A66A9P66Z7"
 
 # One bare GitHub name segment (an owner or a repo): the alphabet and bounds of
-# crates/aterm-update-core/src/source.rs `is_valid_slug`. In the C locale, as
+# the updater's slug validator (`is_valid_slug`). In the C locale, as
 # the other validators here: under a glibc UTF-8 locale a bracket range follows
 # collation order, and [A-Za-z] matches é and fullwidth Ａ, which the updater
 # refuses.
@@ -781,8 +779,8 @@ valid_slug() {
 }
 
 # One `key = "value"` string out of one `[table]` of a TOML file, on stdout (empty
-# when absent): the line-oriented shape the release cutter's `table_string`
-# (crates/aterm-cutter/src/channel.rs) reads, line for line — the exact
+# when absent): the line-oriented shape the release cutter's channel reader
+# parses, line for line — the exact
 # header, then `key = "value"` with the value the first double-quoted run (a
 # trailing `# comment` falls outside it), whitespace trimmed.
 manifest_table_string() { # <file> <table> <key>
@@ -859,7 +857,7 @@ app_already_current() { # <elected_tag> <tag_explicit> <bundle_id> <installed_ve
 # also on a network lookup; while either does not answer it never returns. Every
 # call but one is bounded at VERIFY_WAIT_SECS — a hang detector, never a latency
 # budget: the in-app updater measured codesign at 0.09 s on 851 MB and spctl
-# under half a second (crates/aterm-update/src/verify.rs), and a binary asked
+# under half a second, and a binary asked
 # what it is (first_line_bounded) answers at once after its first exec's wait on
 # the system's code assessment, seconds on a loaded machine. The one is
 # zsh_rc_dir's ask of a person's own zshenv files, a budget (zsh_ask_secs) that a
@@ -1148,8 +1146,8 @@ random_suffix() {
 # --- container election: which macOS release asset an install downloads -------
 # Every release is one lean app. The lean container (`aterm-<v>-mac.zip`) is the
 # default on every CPU: aterm opens immediately, and the ALab toolchain installs
-# itself on first launch, per program, resumable, with live progress
-# (docs/DESIGN-streaming-batteries-2026-08-23.md §7). The bare `aterm-<v>.dmg`
+# itself on first launch, per program, resumable, with live progress.
+# The bare `aterm-<v>.dmg`
 # is the SAME seed-stripped app in a disk image — the manifest's required
 # `dmg` key still binds its name — and a current release never has it
 # elected here. The batteries-included DMG pair (the bare DMG sealing the
@@ -1163,7 +1161,7 @@ random_suffix() {
 # macOS 27 guest).
 #
 # Pure decision logic, extracted from install_app so the whole election matrix
-# is pinned by crates/aterm-update/tests/install_sh without a network. The
+# is pinned by the installer test suite without a network. The
 # election is CPU-independent (the universal app rides every container), so no
 # hardware probe feeds it. Inputs are positional; outputs are globals:
 #   CONTAINER_KIND      dmg | zip
@@ -1234,8 +1232,8 @@ elect_container() { # <toolchain01> <version> <dmg> <dmg_sha> <zip> <zip_sha>
 }
 
 # --- the toolset's deferral: a function of who holds this Mac's console -------
-# docs/DESIGN-init-system-2026-10-20.md §4.2, "The SSH install". The lean default
-# leaves the first seed to aterm's first launch, whose window shows the download
+# The lean default for SSH installs leaves the first seed to aterm's first launch,
+# whose window shows the download
 # per program and records adoption through the GUI's own seed pass — but only
 # someone at this Mac's screen opens that window. When the installing user does
 # not own /dev/console (an install over SSH while another login holds the screen;
@@ -1253,7 +1251,7 @@ elect_container() { # <toolchain01> <version> <dmg> <dmg_sha> <zip> <zip_sha>
 # as that user. A root run over the home of the account that typed sudo never
 # gets here: it ran again as that account (home_account).
 #
-# Pure, so crates/aterm-update/tests/install_sh pins it without a console:
+# Pure, so the installer test suite pins it without a console:
 # <console_uid> owns /dev/console (console_owner_uid), <euid> is this run's
 # `id -u` and <sudo_uid> its $SUDO_UID. Over elect_container's outputs: a deferral
 # (TOOLCHAIN_DEFERRED=1) stands for the console's owner and for root; for anyone
@@ -1395,7 +1393,7 @@ running_app_note() { # <window> <app>
 # would start the app as root), stdout is a terminal (stdin is the pipe in
 # `curl … | bash`), and no SSH session, CI or --no-open (NO_OPEN) says
 # otherwise. Pure over its arguments and those four variables, so
-# crates/aterm-update/tests/install_sh pins it without a console:
+# the installer test suite pins it without a console:
 # <console_uid> as console_owner_uid reads it, <euid> as installer_uid, and
 # <stdout_tty> 1 or 0.
 app_opens_here() { # <console_uid> <euid> <stdout_tty>
@@ -2096,7 +2094,7 @@ root_build_refusal() { # <path> <whose>
 #     resolves to the pin.
 #
 # FAILSAFE POLICY applies: every outcome here is a pre-flight skip reason,
-# never a mid-build abort. crates/aterm-update/tests/install_sh pins their behaviour.
+# never a mid-build abort. The installer test suite pins their behaviour.
 #
 # RUSTUP_AUTO_INSTALL=0 on every probe: rustup 1.29.0 otherwise treats a
 # pinned-but-absent toolchain as an order to DOWNLOAD it (`rustup which cargo`
@@ -2135,7 +2133,7 @@ gate_pinned_channel() { # <root>
 # shim on PATH (its last line `exec '<prefix>/store/trust/<build>/bin/targo'
 # "$@"`), with `alab-targo` beside it: atpkg's alias shim, laid so the managed
 # copy can be named when a foreign `targo` sits ahead of the managed bin/ on
-# PATH (crates/atpkg/src/store.rs ALIAS_PREFIX). That targo runs the store's
+# PATH (atpkg's managed alias prefix). That targo runs the store's
 # trustc by absolute path, so PATH cannot steer the compiler (an ambient RUSTC
 # or CARGO_BUILD_RUSTC can, and cargo_build_pinned scrubs both). The store is
 # resolved three ways, in order:
@@ -2166,7 +2164,7 @@ gate_pinned_channel() { # <root>
 # has the same body); on macOS atpkg's `targo` and `targo-tippy` shims first run
 # a block of shell builtins that may put `--config build.build-dir=…` in front
 # of "$@", or export CARGO_BUILD_BUILD_DIR for `targo trust`
-# (crates/atpkg/src/build_cache.rs), so their exec is the last of about five
+# (atpkg's build-cache wrapper), so their exec is the last of about five
 # hundred lines, some 26 KB (the bound is aterm's own shim reader's, 64 KiB).
 # Following such a shim is sound: it is read here, never run, only to LOCATE
 # the store file, which gate_store_targo must then prove and every
@@ -2489,7 +2487,7 @@ cargo_honours_pin() {
 		# A `trust` pin rustup cannot serve, with no aterm-managed store in reach
 		# either: the product's remedy first — `aterm pkg install trust` lays the
 		# store (and, where rustup is installed, the ~/.rustup/toolchains/trust
-		# link rustup resolves the pin through, crates/atpkg/src/seam.rs) — and
+		# link rustup resolves the pin through) — and
 		# the hand-linked tarballs second, for a machine with no `aterm` to run it.
 		if [[ "$(gate_pinned_channel "$root")" == trust && -z "${MANAGED_SEEN:-}" ]]; then
 			CARGO_RESOLVE_REASON="$CARGO_RESOLVE_REASON — $(trust_link_remedy)"
@@ -2610,8 +2608,8 @@ cargo_honours_pin() {
 # sudo; and the build, its git (aterm's build script's among them) and on
 # macOS its cc, run in root_build_env's environment.
 #
-# Both lanes stamp the binary with the commit it was built from (ATERM_STAMP=commit,
-# crates/aterm/build.rs: git's facts for this checkout, `-dirty` for a changed
+# Both lanes stamp the binary with the commit it was built from (ATERM_STAMP=commit:
+# git's facts for this checkout, `-dirty` for a changed
 # tree), as `ship dev-app` stamps a dev bundle: unstamped, a source install says
 # `commit unknown` and build 0 in `aterm update identity` and its logs. Its
 # identity is the checkout's: a source build is no release and carries no index
@@ -2789,13 +2787,13 @@ linux_candidate_answers_tag() { # <exe> <tag>
 # --- the Linux bootstrap verifier ---------------------------------------------
 # Linux has no Apple bootstrap chain, so install.sh verifies the same
 # paper-master -> live machine -> appcast chain as update-core itself before it
-# reads an artifact claim. The verifier is crates/aterm-bootstrap-verify, a
+# reads an artifact claim. The verifier is `aterm-bootstrap-verify`, a
 # static executable each release publishes per architecture as
 # aterm-bootstrap-verify-<version>-linux-<arch>. The four lines below pin the
 # repository and release it comes from and each architecture's SHA-256.
 # `targo --unverified ship pin-verifier` writes them from the release's own
-# receipts, with crates/aterm-bootstrap-verify/pinned.toml, and that crate's
-# tests hold the two to each other and to RELEASES.ledger. They stay empty
+# receipts alongside the bootstrap verifier's pin file, and its test suite
+# holds the two to each other and to RELEASES.ledger. They stay empty
 # until a release publishes the asset; until then, and on an architecture with
 # no digest, the embedded Python verifier below runs. Once pinned, the fetched
 # file must match its digest before it runs, and nothing falls back to Python.
@@ -2982,7 +2980,7 @@ linux_release_verify() {
 # one-file installer so the curl|bash path fetches no executable helper; this
 # heredoc is its only copy. Python parses TOML, OpenSSL performs Ed25519, and
 # ctypes reads the two facts the standard library lacks (statfs, getpwent_r).
-# crates/aterm-update/tests/install_sh runs this interpreter over Rust-signed
+# The installer test suite runs this interpreter over Rust-signed
 # synthetic releases (swapping only the pin, never through a production
 # override) and holds it to the updater's chain and to the committed root pin.
 linux_release_verify_python() {
@@ -2994,8 +2992,8 @@ linux_release_verify_python() {
 # SPDX-License-Identifier: Apache-2.0
 """Read-only signed release verification for the Linux bootstrap.
 
-Its one source is this heredoc in tools/install.sh, which the one-file curl|bash
-installer runs; crates/aterm-update/tests/install_sh holds it to the updater's
+Its one source is this heredoc in install.sh, which the one-file curl|bash
+installer runs; the installer test suite holds it to the updater's
 chain and root pin.
 """
 
@@ -3088,8 +3086,8 @@ def deadline(value):
 
 
 def withdrawn_floor(recorded, sources, revoked):
-    """The apply floor once every revoked machine's part is withdrawn: Rust's
-    FloorSources::step with nothing raised (crates/aterm-update/src/floor_sources.rs).
+    """The apply floor once every revoked machine's part is withdrawn: matches
+    the updater's floor-source step with nothing raised.
     A recorded floor its sources do not explain was raised without provenance and
     is kept whole (round eight of the update audit, finding 66)."""
     if not sources:
@@ -3111,9 +3109,9 @@ def user_private_group(uid, gid, account, group, primaries):
     Ubuntu's useradd makes (USERGROUPS_ENAB), whose umask 002 leaves this user's
     directories group-writable. `account` is uid's passwd (name, primary gid),
     `group` the group's (name, members), each None when unknown; `primaries` the
-    uids of every passwd entry whose primary group is `gid`. The rule of
-    crates/aterm-uds/src/shared_write.rs `user_private_group`, held equal to it
-    by crates/aterm-update/tests/install_sh."""
+    uids of every passwd entry whose primary group is `gid`. Matches the
+    updater's user-private-group rule and is held equal to it by the
+    installer test suite."""
     if uid == 0 or account is None or group is None:
         return False
     name, primary = account
@@ -3139,7 +3137,7 @@ def primary_members(gid):
     when the enumeration fails. getpwent_r, since pwd.getpwall's getpwent
     ends at a failure as at the end: 0 is an entry, ENOENT the end, ERANGE
     a buffer grown to at most 1 MiB, anything else no answer.
-    crates/aterm-uds/src/shared_write.rs `nss::walk` is the updater's same walk."""
+    Matches the updater's NSS passwd walk."""
     loaded = libc()
     if loaded is None:
         return None
@@ -3210,7 +3208,7 @@ def access_acl(path):
     extended access ACL, POSIX or NFSv4, whose mask its group bits then are:
     only "no such attribute" and "this filesystem keeps none" from every
     attribute answer no.
-    crates/aterm-uds/src/shared_write.rs `acl_carried` is the updater's rule."""
+    Matches the updater's extended-ACL check."""
     for name in ACL_ATTRIBUTES:
         try:
             os.getxattr(path, name, follow_symlinks=False)
@@ -3237,8 +3235,7 @@ REMOTE_FILESYSTEMS = frozenset((0x6969, 0xFF534D42, 0xFE534D42, 0x00C36400, 0x6B
 def remote_filesystem_type(magic):
     """Whether a filesystem of type `magic` is one whose writers this kernel
     does not judge alone (a network, cluster, virtual machine share or FUSE
-    one). crates/aterm-uds/src/shared_write.rs `remote_filesystem` is the
-    rule."""
+    one). Matches the updater's remote-filesystem rule."""
     return magic in REMOTE_FILESYSTEMS
 
 
@@ -3272,7 +3269,7 @@ def shared_write(path, meta):
     describes: any other-write bit, or a group-write bit unless the group is
     this user's private one and nothing past the mode widens it, neither an
     access ACL nor a remote filesystem.
-    crates/aterm-uds/src/shared_write.rs `others_can_write_as` is the rule."""
+    Matches the updater's shared-write rule."""
     return meta.st_mode & 0o022 != 0 and not (
         meta.st_mode & 0o002 == 0 and meta.st_uid == os.getuid()
         and not access_acl(path) and not remote_filesystem(path)
@@ -3286,8 +3283,7 @@ def check_install_path(store):
     A group-write bit is no other account's when the group is this user's
     private one (`private_group`) and nothing past the mode widens it: no
     access ACL (`access_acl`), no remote filesystem (`remote_filesystem`).
-    crates/aterm-update/src/linux/ancestry.rs
-    `refusal` is the updater's same walk."""
+    Matches the updater's Linux store-ancestry walk."""
     store = pathlib.Path(store).absolute()
     private_boundary = False
     for ancestor in reversed((store, *store.parents)):
@@ -3403,7 +3399,7 @@ def verify_manifest(directory, tag, slug, arch=None, floors=(0, 0, 0), now=None,
             "roster is not signed by the pinned paper master")
     roster = tomllib.loads(roster_bytes.decode("utf-8"))
     require(uint(roster.get("schema"), "roster schema", 0xffffffff) <= 1, "newer roster schema")
-    # Schema 1's key set is closed, as in aterm-update-core's roster.rs: TOML gives a key
+    # Schema 1's key set is closed, as in the updater's roster parser: TOML gives a key
     # written after the [[machine]] tables to the last machine, so an unread key is a
     # dropped instruction (a misplaced `revoked` reads as nothing revoked). Refuse it.
     require(set(roster) <= {"schema", "roster_seq", "valid_until", "revoked", "machine"},
@@ -3561,7 +3557,7 @@ linux_store_preflight() { # <store>
 # These are the uninstaller's own tests, shared so the install path asks the
 # same questions of $DEST/aterm.app and $BIN_DIR/aterm and prints the same
 # SKIPPED line. Defined above the library guard so
-# crates/aterm-update/tests/install_sh pins them.
+# the installer test suite pins them.
 
 # The one SKIPPED line both directions print for an entry that is not ours.
 ownership_skip() { # <path> <reason>
@@ -4786,8 +4782,8 @@ linux_automounts() { # [<mountinfo>]
 # or shared-disk/cluster filesystem's: NFS, SMB 1/2/3 (cifs.ko's two types),
 # Ceph, AFS (two), 9P, Lustre, GPFS, FUSE, smbfs (the client Linux removed in
 # 2.6.39), vboxsf, prl_fs, vmhgfs, OCFS2, GFS2, Coda, OrangeFS and BeeGFS, then
-# PanFS, StorNext, IBRIX, ACFS, VxFS and User-Mode Linux's hostfs, the types
-# crates/aterm-uds/src/shared_write.rs REMOTE_FILESYSTEMS lists (on one of
+# PanFS, StorNext, IBRIX, ACFS, VxFS and User-Mode Linux's hostfs — the
+# remote-filesystem types the updater checks (on one of
 # them the updater and the Linux verifier take a folder its group can write
 # for one any account in that group may change); one stat could not read
 # counts as such.
@@ -5631,10 +5627,10 @@ enrollment_status_executable() { # <checked executable>
 # Lanes with no window (--no-open, SSH, piped stdout, --no-app, Linux, or an
 # `open` that failed) run `aterm members auto-join`: it proves this Mac
 # to the ALab members on this network first, and a member on the home ALab LAN
-# lets it in at once (astream's docs/DESIGN-astream.md, Joining).
+# lets it in at once.
 # Where none did, it asks every member and returns, leaving a request a person
 # allows on any member, then types the phrase that member shows into
-# `aterm members join` here (astream's docs/DESIGN-astream.md, Joining). It
+# `aterm members join` here. It
 # also joins the ALab vault without waiting and starts this Mac's vault
 # subscriber, which proves and asks again while the Mac waits (about half a
 # minute after the first ask, then after 1, 2, 4 and 8 minutes, then every
@@ -5675,8 +5671,8 @@ join_secrets_headless() {
 
 # The argv0 aliases the store lanes link beside the store's `aterm`
 # (expose_store_binary), each a symlink whose target is exactly `aterm` — which
-# is how the uninstall sweep knows one, whatever its name. A hand copy of
-# aterm_types::argv0::ALIASES (crates/aterm-types/src/argv0.rs): a name added
+# is how the uninstall sweep knows one, whatever its name. Mirrors aterm's
+# built-in argv0 alias table: a name added
 # there is added here.
 STORE_ALIASES="aterm-cli aterm-ctl atpkg abrew atpkg-abrew agh aterm-fleet aterm-drive aterm-askpass aterm-link aterm-gui amacs"
 
@@ -5763,22 +5759,21 @@ env_twin_on() { # <VAR>
 # --- --no-toolchain persists -------------------------------------------------------
 #
 # The flag writes `[packages] auto_install = false`, the install consent atpkg
-# reads (crates/atpkg/src/config.rs `auto_install`), so the app's first launch
-# does not install the set anyway (docs/GOLDEN-INSTALL-PATH.md §3.1).
+# reads (`auto_install`), so the app's first launch
+# does not install the set anyway.
 # It never overwrites a value the person set: an existing `auto_install` (or its
 # retired spelling `seed_install`) under [packages], or a [packages] this
 # line-oriented edit cannot read safely (an inline table, a dotted `packages.`
 # key), is left as it is and named.
 
 # What the persisted key does, in the one sentence the plan and the write both
-# print. It is atpkg's install consent (crates/atpkg/src/cli.rs
-# `should_complete_set`), so it reaches past a fresh machine: on one that already
+# print. It is atpkg's install consent, so it reaches past a fresh machine: on one that already
 # runs the toolset it stops the set being completed — a program added to the
 # default set later is never installed unattended — while what is installed keeps
 # updating. A re-run with --no-toolchain only to reinstall the app says so.
 NO_TOOLCHAIN_EFFECT="the app will not install the ALab toolset on its own; an already-installed toolset keeps updating but gets no new default-set member (\`aterm pkg install --default-set\` installs the whole set when you want it; deleting the key undoes the exclusion)"
 
-# The config file atpkg and the app read (config.rs `config_path`).
+# The config file atpkg and the app read.
 aterm_config_path() {
 	echo "${XDG_CONFIG_HOME:-$HOME/.config}/aterm/aterm.toml"
 }
@@ -5822,8 +5817,7 @@ folder_key() { # <dir>
 }
 
 # atpkg's record that this machine declined the ALab toolset: `declined` in
-# atpkg's prefix, which follows HOME (store.rs `declined`, platform/unix.rs
-# `default_prefix`). `aterm pkg uninstall --all` and Settings ▸ Packages write it,
+# atpkg's default prefix, which follows HOME. `aterm pkg uninstall --all` and Settings ▸ Packages write it,
 # an explicit `aterm pkg install --default-set` lifts it, and while it stands
 # atpkg's seed installs nothing, here or on the app's first launch (cmd_seed).
 toolset_decline_path() {
@@ -5846,8 +5840,8 @@ toolset_consent_path() {
 
 # The line of <cfg> that withholds atpkg's install consent, printed, when one does
 # (status 1 and nothing when none does): under [packages], `auto_install` when it
-# is there, else its retired spelling `seed_install`, set to false (config.rs
-# `auto_install`). --no-toolchain persists this, and a later run without the flag
+# is there, else its retired spelling `seed_install`, set to false.
+# --no-toolchain persists this, and a later run without the flag
 # keeps it. no_toolchain_plan's line rules; a form they cannot read counts as consent.
 toolset_consent_off() { # <cfg>
 	[[ -f "$1" ]] || return 1
@@ -5871,7 +5865,7 @@ toolset_consent_off() { # <cfg>
 
 # The `prefix` line of <cfg> when atpkg would ignore it, printed (status 1 and
 # nothing otherwise): under [packages], a quoted absolute or `~/` path that is not
-# atpkg's one default prefix (config.rs `admit_packages`, `prefix_path`). A shipped
+# atpkg's one default prefix. A shipped
 # atpkg then installs nothing nobody named. A form this cannot read counts as
 # consent, and so does what atpkg itself drops: an empty, relative or `~user` value.
 toolset_prefix_ignored() { # <cfg>
@@ -5907,7 +5901,7 @@ toolset_config_off() { # <cfg>
 }
 
 # Why atpkg's seed will install no toolset here, whatever this run asks, in the
-# order its seed reads them (adoption.rs `adoption_with`), or nothing when it will.
+# order its seed reads them, or nothing when it will.
 # Every line this script prints about the toolset arriving asks this. A pinned
 # pre-lean DMG's atpkg honours the decline but predates the consent key. An
 # aterm.toml atpkg cannot parse withholds it too and is not read here, since a
@@ -6237,7 +6231,7 @@ retire_copy_update_state() {
 	}
 }
 
-# The build number crates/aterm/build.rs stamps on the source build of <root>
+# The build number aterm's build script stamps on the source build of <root>
 # (ATERM_STAMP=commit, which cargo_build_pinned sets, and SOURCE_DATE_EPOCH,
 # which it leaves as the environment has it): SOURCE_DATE_EPOCH when it is
 # digits, else HEAD's committer time, else 0 (a build that names no number);
@@ -6437,7 +6431,7 @@ zsh_rc_add_home_root() { # <normalized-home>; caller owns zrc_home_inputs/zrc_ro
 	zrc_roots+=("$zahr_folded")
 }
 
-# The same consent roots as atpkg/protected.rs. Call before querying a candidate,
+# The same macOS privacy consent roots atpkg guards. Call before querying a candidate,
 # including a link's target text; a lexical prefix must never request consent.
 # macOS conservatively reserves case/canonical aliases on case-sensitive volumes
 # too. Each home is as zsh_rc_fold_home left it. The subshell keeps byte locale
@@ -6542,8 +6536,8 @@ zsh_rc_walk() { # <path-output> <kind-output> <path> <confined-home-or-empty> <f
 }
 
 # How long zsh_rc_dir gives a person's own zshenv files to answer, in whole
-# seconds of bounded's clock: atpkg/zdotdir.rs's ASK_BUDGET, the login-PATH
-# probe's budget. That startup code may never end, and the folder it names goes
+# seconds of bounded's clock: atpkg's login-PATH probe budget.
+# That startup code may never end, and the folder it names goes
 # only into a hint or the by-hand uninstall list, so a zsh late past it leaves
 # the folder unknown. ATERM_INSTALL_ZSH_ASK_SECS (an install_sh test's seam,
 # the twin of atpkg's ATPKG_ZSH_ASK_WITHIN_MS) lengthens it, never past
@@ -6563,7 +6557,7 @@ zsh_ask_secs() { # <output-variable>
 	printf -v "$1" '%s' "$za"
 }
 
-# The twin of atpkg/zdotdir.rs: inherited environment (confined when HOME is
+# Matches atpkg's ZDOTDIR probe: inherited environment (confined when HOME is
 # redirected), then HOME without startup files, then zsh's explicit answer
 # (within zsh_ask_secs).
 # Assign a variable: printing through command substitution loses trailing LF.
@@ -6715,7 +6709,7 @@ path_step_plan() { # [<toolset step can run>]
 }
 
 # --- the toolset half: what "installing aterm" is for ---------------------------
-# docs/GOLDEN-INSTALL-PATH.md §1: "Installing aterm installs all those packages."
+# Installing aterm installs the ALab toolset packages by default.
 #
 # `atpkg seed` makes every decision, not this script: it records adoption, lays
 # the pending stubs, and answers every "cannot seed" case as success with a
@@ -7057,7 +7051,7 @@ print_install_plan() {
 # and a cut in the comments above it runs nothing either. Do not remove it.
 # Tested at every unindented line, the bytes of each one's first word that can
 # decide anything, and every byte of the last line by
-# crates/aterm-update/tests/install_sh.
+# the installer test suite.
 # Neither main's body nor the file's group is indented ON PURPOSE:
 # re-indenting would be mechanical churn and risk pushing literal tabs into
 # multi-line strings.
@@ -7070,7 +7064,7 @@ TAG_EXPLICIT=0
 DO_APP=1
 NO_OPEN=0
 DO_CLI=1
-# The toolset is the product, not an add-on (docs/GOLDEN-INSTALL-PATH.md §1.3).
+# The toolset is the product, not an add-on.
 # Default on; the opt-out exists for CI, which wants the app without the
 # toolset's expansion. "~4.4 GiB" is the signed sum of the registry's
 # per-program `[cost].disk_installed` (4,680,384,013 B at index 15), rendered as
@@ -7309,7 +7303,7 @@ if [[ "$DO_APP" -eq 1 ]]; then
 		if [[ -z "$APP_FATAL$APP_SKIP" && "$LINUX_RELEASE" -eq 0 ]]; then
 			# Destination: explicit env wins; else /Applications, else ~/Applications.
 			# The in-app updater never relocates (it defers when its location is not
-			# writable, docs/RELEASING.md), so a user-writable dir here keeps
+			# writable), so a user-writable dir here keeps
 			# self-update working for non-admin users. Checked here so a bad
 			# destination skips the half before the download.
 			DEST="${ATERM_INSTALL_DIR:-}"
@@ -7499,11 +7493,11 @@ APP_OPENED=0
 # The aterm this run placed: what runs the work after placement (setup_aterm).
 PLACED_ATERM=""
 TOOLCHAIN_RAN=0
-# atpkg's EX_TEMPFAIL contention code (crates/atpkg/src/lock.rs CONTENDED_EXIT):
+# atpkg's EX_TEMPFAIL contention code:
 # another atpkg run holds the store lock, so this script stands aside.
 ATPKG_CONTENDED_EXIT=75
-# atpkg's EX_UNAVAILABLE offline code (crates/aterm-update-core/src/pkg_check.rs
-# PASS_OFFLINE_EXIT): an update pass that no host answered.
+# atpkg's EX_UNAVAILABLE offline code:
+# an update pass that no host answered.
 ATPKG_OFFLINE_EXIT=69
 
 # --- the app half: released aterm.app, verified, swapped into place ------------
@@ -7536,7 +7530,7 @@ install_app() {
 	# --- pick the container: the LEAN zip; a pinned pre-lean release, its DMG --
 	# The decision lives in elect_container (with the election rationale and
 	# every manifest-identity bind), extracted so
-	# crates/aterm-update/tests/install_sh pins the whole matrix without a
+	# the installer test suite pins the whole matrix without a
 	# network. It sets CONTAINER_KIND/
 	# ASSET_NAME/ASSET_SHA/LEAN_REASON/TOOLCHAIN_DEFERRED; a refusal already
 	# named its cause. The toolset is deferred to the window only when the
@@ -7874,7 +7868,7 @@ finish_install() {
 	# exists and skips with a reason when it does not.
 	if [[ "$DO_TOOLCHAIN" -eq 1 ]]; then
 		if [[ "${TOOLCHAIN_DEFERRED:-0}" -eq 1 ]]; then
-			# The lean default (docs/DESIGN-streaming-batteries-2026-08-23.md §7):
+			# The lean default:
 			# first launch provisions the toolset per program with live progress,
 			# and the GUI's own seed pass records adoption there — the audited
 			# consent seam (atpkg cmd_seed). A headless `pkg seed` here would block
