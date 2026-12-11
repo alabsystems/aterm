@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copyright 2026 Andrew Yates
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #
 # install.sh — the aterm install: the released aterm.app AND the `aterm`
 # command (ONE name on PATH; it fronts every verb — aterm help / ctl / pkg /
@@ -1844,7 +1844,7 @@ source_build_preflight() {
 		stale+=" $(shell_word "$p")"
 	done
 	[[ -n "$stale" ]] || return 0
-	CARGO_RESOLVE_REASON="building from source writes in$stale, and an install under sudo left some of what is there root's, which cargo cannot change — give it back with: sudo chown -R $(shell_word "$(id -un 2>/dev/null || id -u)")$stale"
+	CARGO_RESOLVE_REASON="a local checkout build writes in$stale, and an install under sudo left some of what is there root's, which cargo cannot change — give it back with: sudo chown -R $(shell_word "$(id -un 2>/dev/null || id -u)")$stale"
 	return 1
 }
 
@@ -2335,7 +2335,7 @@ gate_trust_remedy() {
 trust_link_remedy() { # [name]
 	local name="${1:-trust}"
 	if [[ "$(uname -s)" != Darwin ]]; then
-		printf '%s\n' "build the Trust toolchain from source (https://github.com/alabsystems/trust publishes no build for $(uname -s)) and: rustup toolchain link $name <prefix>"
+		printf '%s\n' "Trust publishes no build for $(uname -s) yet — once a signed build is available for this platform, link it with: rustup toolchain link $name <prefix>"
 	elif [[ "$name" == trust ]]; then
 		printf '%s\n' "aterm pkg install trust; or unpack the Trust toolchain tarballs (https://github.com/alabsystems/trust/releases) into one prefix, then: rustup toolchain link trust <prefix>"
 	else
@@ -2408,13 +2408,13 @@ find_cargo_and_rustup() { # [root]
 			root_may_run_toolchain "$MANAGED_ROOT_REFUSED"
 			CARGO_RESOLVE_REASON+="$declined"
 		elif [[ -n "$RUSTUP_BIN" && "$managed" -eq 1 ]]; then
-			CARGO_RESOLVE_REASON="building from source needs a toolchain that honours rust-toolchain.toml, and none is in reach: no aterm-managed Trust store (aterm pkg install trust lays one), and no cargo — no proxy beside $RUSTUP_BIN (at $beside), none at $home/bin/cargo, none on PATH — reinstall rustup (https://rustup.rs), which lays its proxies beside its own binary$declined"
+			CARGO_RESOLVE_REASON="a local checkout build needs a toolchain that honours rust-toolchain.toml, and none is in reach: no aterm-managed Trust store (aterm pkg install trust lays one), and no cargo — no proxy beside $RUSTUP_BIN (at $beside), none at $home/bin/cargo, none on PATH — reinstall rustup (https://rustup.rs), which lays its proxies beside its own binary$declined"
 		elif [[ -n "$RUSTUP_BIN" ]]; then
-			CARGO_RESOLVE_REASON="building from source needs cargo, and none is in reach: no proxy beside $RUSTUP_BIN (at $beside), none at $home/bin/cargo, none on PATH — reinstall rustup (https://rustup.rs), which lays its proxies beside its own binary$declined"
+			CARGO_RESOLVE_REASON="a local checkout build needs cargo, and none is in reach: no proxy beside $RUSTUP_BIN (at $beside), none at $home/bin/cargo, none on PATH — reinstall rustup (https://rustup.rs), which lays its proxies beside its own binary$declined"
 		elif [[ "$managed" -eq 1 ]]; then
-			CARGO_RESOLVE_REASON="building from source needs a toolchain that honours rust-toolchain.toml, and none is in reach — $(gate_trust_remedy)$declined"
+			CARGO_RESOLVE_REASON="a local checkout build needs a toolchain that honours rust-toolchain.toml, and none is in reach — $(gate_trust_remedy)$declined"
 		else
-			CARGO_RESOLVE_REASON="building from source needs cargo — install rustup (https://rustup.rs), whose proxy at $home/bin/cargo is the one cargo that honours rust-toolchain.toml$declined"
+			CARGO_RESOLVE_REASON="a local checkout build needs cargo — install rustup (https://rustup.rs), whose proxy at $home/bin/cargo is the one cargo that honours rust-toolchain.toml$declined"
 		fi
 		return 1
 	fi
@@ -2989,7 +2989,7 @@ linux_release_verify_python() {
 	# user site-packages can put a module of their own ahead of the stdlib.
 	python3 -I - "$@" <<'ATERM_LINUX_VERIFY_PY'
 # Copyright 2026 Andrew Yates
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Read-only signed release verification for the Linux bootstrap.
 
 Its one source is this heredoc in install.sh, which the one-file curl|bash
@@ -7402,12 +7402,11 @@ if [[ "$DO_CLI" -eq 1 ]]; then
 			ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)" || ROOT=""
 		fi
 		if [[ -z "$ROOT" || ! -f "$ROOT/Cargo.toml" ]] && [[ "$(uname -s)" != Darwin ]]; then
-			# A clone alone does not help here: the checkout pins Trust, which
-			# publishes no build for this OS (trust_link_remedy). So the line
-			# names Trust first and the clone as the step that follows it.
-			CLI_CARGO_SKIP="building from source needs a checkout (a piped script has none) and the Trust toolchain, which has no published build for $(uname -s) (https://github.com/alabsystems/trust builds from source); once Trust is built and linked (rustup toolchain link trust <prefix>): git clone https://github.com/$REPO_SLUG && cd ${REPO_SLUG##*/} && tools/install.sh"
+			# Public repositories publish signed binaries only; never
+			# direct users to build Trust or aterm from a public clone.
+			CLI_CARGO_SKIP="no signed binary is published for $(uname -s) yet, and public repositories ship signed binaries only (no source checkout)"
 		elif [[ -z "$ROOT" || ! -f "$ROOT/Cargo.toml" ]]; then
-			CLI_CARGO_SKIP="building from source needs a checkout (a piped script has none) — git clone https://github.com/$REPO_SLUG && cd ${REPO_SLUG##*/} && tools/install.sh"
+			CLI_CARGO_SKIP="no local source checkout is available to a piped script — install a signed binary release from https://github.com/$REPO_SLUG/releases"
 		elif ! find_cargo_and_rustup "$ROOT"; then
 			# Two lanes, in order: the aterm-managed Trust store's targo
 			# (CARGO_LANE=store, no rustup consulted), else rustup's proxy by
@@ -7433,11 +7432,11 @@ if [[ "$DO_CLI" -eq 1 ]]; then
 			#   * a rustup dist channel, which one `rustup toolchain install`
 			#     fetches.
 			if rustup_dist_channel "$PINNED_CHANNEL"; then
-				CLI_CARGO_SKIP="building from source needs the pinned '$PINNED_CHANNEL' rustup toolchain, which is not installed (this pre-flight never downloads one) — rustup toolchain install $PINNED_CHANNEL"
+				CLI_CARGO_SKIP="a local checkout build needs the pinned '$PINNED_CHANNEL' rustup toolchain, which is not installed (this pre-flight never downloads one) — rustup toolchain install $PINNED_CHANNEL"
 			elif [[ "$PINNED_CHANNEL" == trust ]]; then
-				CLI_CARGO_SKIP="building from source needs the pinned 'trust' rustup toolchain, which rustup cannot download, and no aterm-managed Trust store is in reach either — $(trust_link_remedy)"
+				CLI_CARGO_SKIP="a local checkout build needs the pinned 'trust' rustup toolchain, which rustup cannot download, and no aterm-managed Trust store is in reach either — $(trust_link_remedy)"
 			else
-				CLI_CARGO_SKIP="building from source needs the pinned '$PINNED_CHANNEL' rustup toolchain, which rustup cannot download — $(trust_link_remedy "$PINNED_CHANNEL")"
+				CLI_CARGO_SKIP="a local checkout build needs the pinned '$PINNED_CHANNEL' rustup toolchain, which rustup cannot download — $(trust_link_remedy "$PINNED_CHANNEL")"
 			fi
 		elif ! cargo_honours_pin "$ROOT"; then
 			# The toolchain is installed, but the cargo in hand does not

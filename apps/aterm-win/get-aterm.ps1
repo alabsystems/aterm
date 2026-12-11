@@ -1,5 +1,5 @@
 # Copyright 2026 Andrew Yates
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #
 # get-aterm.ps1: install aterm for Windows, for this user, from a signed release.
 #
