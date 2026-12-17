@@ -8,19 +8,48 @@ license.
 
 ## Install
 
-Install the signed, notarized macOS app with Homebrew:
+### macOS
+
+Install the signed, notarized app with Homebrew.
 
 ```sh
 brew install --cask alabsystems/tap/aterm
 ```
 
-or run its installer, which verifies the signed release before it installs it:
+You can also use the installer, which verifies the signed release.
 
 ```sh
 curl -fsSL https://alab.systems/install.sh | bash
 ```
 
-or download `aterm.dmg` from the newest release. aterm updates itself.
+For a manual install, download the `.dmg` from the
+[latest release](https://github.com/alabsystems/aterm/releases/latest).
+The app updates itself.
+
+### Linux
+
+Check the [latest release](https://github.com/alabsystems/aterm/releases/latest)
+for `aterm-<version>-linux-x86_64` (x86-64) or `aterm-<version>-linux-aarch64`
+(ARM64). If your file is missing, the current release has no Linux build for
+your architecture.
+
+When a signed build is available, use the [Linux installer](https://alab.systems/aterm).
+It verifies the executable and starts the node service for automatic updates.
+If you downloaded the executable yourself, run `aterm node on` to enable updates.
+
+### Windows
+
+On x86-64, run this command in PowerShell to install aterm for your account.
+
+```powershell
+irm https://alab.systems/get-aterm.ps1 | iex
+```
+
+The installer selects the newest release that carries a signed Windows build.
+If the latest release has no Windows zip, the installer checks earlier releases
+against the current signing keys and minimum build.
+
+## Releases
 
 Every release is listed under [Releases](https://github.com/alabsystems/aterm/releases),
 and its notes are in `release-notes/`.
